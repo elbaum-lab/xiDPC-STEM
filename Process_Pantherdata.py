@@ -3,233 +3,569 @@ import re
 import subprocess
 import argparse
 import configparser
-from pathlib import Path
+
+
+# ============================================================================
+# Default settings
+# ============================================================================
+
+DEFAULTS = {
+    "parent_directory": None,
+    "search_pattern": "BF-S_Inner1",
+    "tilt_step": 2.0,
+    "semi_angle": 1.2,
+    "wavelength": 0.0025,
+    "bf_disk_location": "DF_Outer",
+    "matlab_folder": "/home/labs/elbaum/Collaboration",
+    "matlab_function": "panther_iDPC_function_PK4",
+    "overwrite": True,
+}
+
+
+# ============================================================================
+# Tilt parameter extraction
+# ============================================================================
 
 def extract_tilt_parameters(file_names):
-    pos_values = []
-    neg_values = []
-    for name in sorted(file_names):
-        pos_match = re.search(r'tilt(\d{3}).mrc', name)
-        neg_match = re.search(r'tilt-(\d{2}).mrc', name)
-        
-        if pos_match:
-            pos_tilt = int(pos_match.group(1))
-            pos_values.append(pos_tilt)
-        
-        if neg_match:
-            neg_tilt = int(neg_match.group(1))
-            neg_values.append(neg_tilt)
+    """
+    Extract tilt angles from file names and determine the angular range
+    and the central tilt image.
 
-    max_pos_tilt = max(pos_values) if pos_values else None
+    Accepted filename examples:
 
-    if neg_values:
-        min_neg_tilt = max(neg_values)
-        neg_tilt_filename = next(name for name, tilt in zip(file_names, neg_values) if tilt == min_neg_tilt)
-        min_neg_tilt = -min_neg_tilt
-    else:
-        min_neg_tilt = None
-        neg_tilt_filename = None
+        tilt000.mrc
+        tilt005.mrc
+        tilt010.mrc
+        tilt20.mrc
+        tilt-05.mrc
+        tilt-10.mrc
+        tilt-20.mrc
 
-    return max_pos_tilt, min_neg_tilt
+    The number of digits is not important.
+
+    The central tilt is defined as the available image closest to the
+    midpoint between the minimum and maximum tilt angles.
+
+    For example:
+
+        -10 ... +10  -> midpoint = 0   -> use 0
+          0 ... +20  -> midpoint = 10  -> use +10
+        -20 ... 0    -> midpoint = -10 -> use -10
+
+    Returns
+    -------
+    max_pos_tilt : int or None
+        Maximum positive tilt angle.
+
+    min_neg_tilt : int or None
+        Minimum (most negative) tilt angle.
+
+    center_tilt : int or None
+        Tilt angle of the selected central image.
+
+    center_filename : str or None
+        Filename of the selected central image.
+    """
+
+    tilt_files = []
+
+    for name in file_names:
+
+        # Match "tilt" followed by an optional minus sign and one or more
+        # digits, followed by ".mrc".
+        match = re.search(r"tilt(-?\d+)\.mrc", name)
+
+        if not match:
+            continue
+
+        tilt = int(match.group(1))
+        tilt_files.append((tilt, name))
+
+    if not tilt_files:
+        return None, None, None, None
+
+    # Sort by tilt angle
+    tilt_files.sort(key=lambda x: x[0])
+
+    # Minimum and maximum available tilts
+    min_tilt = tilt_files[0][0]
+    max_tilt = tilt_files[-1][0]
+
+    # Positive and negative limits
+    max_pos_tilt = max_tilt if max_tilt > 0 else None
+    min_neg_tilt = min_tilt if min_tilt < 0 else None
+
+    # Midpoint of the available angular range
+    center_angle = (min_tilt + max_tilt) / 2
+
+    # Select the available tilt closest to the midpoint.
+    #
+    # If there is an exact tie, prefer the tilt closer to zero.
+    center_tilt, center_filename = min(
+        tilt_files,
+        key=lambda x: (
+            abs(x[0] - center_angle),
+            abs(x[0]),
+        ),
+    )
+
+    return (
+        max_pos_tilt,
+        min_neg_tilt,
+        center_tilt,
+        center_filename,
+    )
 
 
-def execute_matlab_script(matlab_folder, matlab_function_name, file_path, neg_tilt, pos_tilt, tilt_step, semi_angle, wavelength, work_dir, disk):
+# ============================================================================
+# MATLAB execution
+# ============================================================================
+
+def execute_matlab_script(
+    matlab_folder,
+    matlab_function_name,
+    file_path,
+    neg_tilt,
+    pos_tilt,
+    tilt_step,
+    semi_angle,
+    wavelength,
+    work_dir,
+    disk,
+):
+    """
+    Execute the specified MATLAB function.
+    """
+
     command = [
-        "matlab", "-nodisplay", "-useStartupFolderPref", "-batch",
-        f"{matlab_function_name.strip()} {file_path} {work_dir} {neg_tilt} {pos_tilt} {tilt_step} {semi_angle} {wavelength} {disk}"
+        "matlab",
+        "-nodisplay",
+        "-useStartupFolderPref",
+        "-batch",
+        (
+            f"{matlab_function_name.strip()} "
+            f"{file_path} "
+            f"{work_dir} "
+            f"{neg_tilt} "
+            f"{pos_tilt} "
+            f"{tilt_step} "
+            f"{semi_angle} "
+            f"{wavelength} "
+            f"{disk}"
+        ),
     ]
-    # Execute the command
-    print(command)
-    os.chdir(matlab_folder)
-    subprocess.run(command)
 
+    print("MATLAB command:")
+    print(" ".join(command))
+    print()
+
+    # Change to MATLAB folder only for this subprocess execution.
+    original_dir = os.getcwd()
+
+    try:
+        os.chdir(matlab_folder)
+
+        subprocess.run(
+            command,
+            check=True,
+        )
+
+    finally:
+        os.chdir(original_dir)
+
+
+# ============================================================================
+# Configuration file
+# ============================================================================
 
 def load_config(config_file):
-    """Load configuration from a config file."""
-    config = configparser.ConfigParser(comment_prefixes=('#', ';'))
-    config.read(config_file)
-    
-    if 'piDPC' not in config:
-        raise ValueError(f"Config file {config_file} must contain a [piDPC] section")
-    
-    return config['xDPC']
+    """
+    Load the [piDPC] section from a configuration file.
+    """
 
+    config = configparser.ConfigParser(
+        comment_prefixes=("#", ";")
+    )
+
+    read_files = config.read(config_file)
+
+    if not read_files:
+        raise FileNotFoundError(
+            f"Could not read configuration file: {config_file}"
+        )
+
+    if "piDPC" not in config:
+        raise ValueError(
+            f"Config file {config_file} must contain a [piDPC] section"
+        )
+
+    return config["piDPC"]
+
+
+# ============================================================================
+# Command-line parsing
+# ============================================================================
 
 def parse_arguments():
-    """Parse command-line arguments with config file support."""
-    defaults = {
-        "search_pattern": "BF-S_Inner1",
-        "tilt_step": 2.0,
-        "semi_angle": 1.2,
-        "wavelength": 0.0025,
-        "bf_disk_location": "DF_Outer",
-        "matlab_folder": "/home/labs/elbaum/Collaboration",
-        "matlab_function": "panther_iDPC_function_PK4",
-        "overwrite": True,
-    }
+    """
+    Parse command-line arguments and combine them with the configuration.
+
+    Precedence:
+
+        1. Hard-coded defaults
+        2. Configuration file
+        3. Command-line arguments
+
+    Therefore, command-line arguments always have the highest priority.
+    """
 
     parser = argparse.ArgumentParser(
         description="Process Panther data for piDPC analysis",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
 
+    # ------------------------------------------------------------------------
+    # Configuration file
+    # ------------------------------------------------------------------------
+
     parser.add_argument(
-        "--config", "-c",
+        "--config",
+        "-c",
         type=str,
+        default=None,
         help="Path to piDPC.conf configuration file",
     )
+
+    # ------------------------------------------------------------------------
+    # Configuration parameters
+    #
+    # All values default to None here deliberately. This allows us to tell
+    # whether a value was actually supplied on the command line.
+    # ------------------------------------------------------------------------
+
     parser.add_argument(
-        "--parent-directory", "-d",
+        "--parent-directory",
+        "-d",
         type=str,
+        default=None,
         help="Directory containing the directories of the individual files",
     )
+
     parser.add_argument(
-        "--search-pattern", "-p",
+        "--search-pattern",
+        "-p",
         type=str,
-        default=defaults["search_pattern"],
+        default=None,
         help="Search pattern for files",
     )
+
     parser.add_argument(
-        "--tilt-step", "-t",
+        "--tilt-step",
+        "-t",
         type=float,
-        default=defaults["tilt_step"],
+        default=None,
         help="Tilt step in degrees",
     )
+
     parser.add_argument(
-        "--semi-angle", "-s",
+        "--semi-angle",
+        "-s",
         type=float,
-        default=defaults["semi_angle"],
+        default=None,
         help="Semiconvergence angle in mrad",
     )
+
     parser.add_argument(
-        "--wavelength", "-w",
+        "--wavelength",
+        "-w",
         type=float,
-        default=defaults["wavelength"],
+        default=None,
         help="Wavelength in nm",
     )
+
     parser.add_argument(
-        "--bf-disk-location", "-b",
+        "--bf-disk-location",
+        "-b",
         type=str,
-        default=defaults["bf_disk_location"],
+        default=None,
         choices=["BF_Inner", "DF_Inner", "DF_Outer"],
         help="Location of the BF disk",
     )
+
     parser.add_argument(
-        "--matlab-folder", "-m",
+        "--matlab-folder",
+        "-m",
         type=str,
-        default=defaults["matlab_folder"],
+        default=None,
         help="Path to the MATLAB folder",
     )
+
     parser.add_argument(
-        "--matlab-function", "-f",
+        "--matlab-function",
+        "-f",
         type=str,
-        default=defaults["matlab_function"],
+        default=None,
         help="Name of the MATLAB function to execute",
     )
-    
+
     parser.add_argument(
         "--overwrite",
         action=argparse.BooleanOptionalAction,
-        default=defaults["overwrite"],
-        help="Overwrite existing results (if disabled, skips folders with existing output)",
+        default=None,
+        help="Overwrite existing results",
     )
+
+    # ------------------------------------------------------------------------
+    # Parse CLI arguments
+    # ------------------------------------------------------------------------
 
     args = parser.parse_args()
 
-    # If config file is provided, load it and use as defaults
-    if args.config:
-        config = load_config(args.config)
-        
-        # Override with config file values if not provided on command line
-        if args.parent_directory is None and 'parent_directory' in config:
-            args.parent_directory = config['parent_directory']
-        if args.search_pattern == defaults["search_pattern"] and 'search_pattern' in config:
-            args.search_pattern = config['search_pattern']
-        if args.tilt_step == defaults["tilt_step"] and 'tilt_step' in config:
-            args.tilt_step = float(config['tilt_step'])
-        if args.semi_angle == defaults["semi_angle"] and 'semi_angle' in config:
-            args.semi_angle = float(config['semi_angle'])
-        if args.wavelength == defaults["wavelength"] and 'wavelength' in config:
-            args.wavelength = float(config['wavelength'])
-        if args.bf_disk_location == defaults["bf_disk_location"] and 'bf_disk_location' in config:
-            args.bf_disk_location = config['bf_disk_location']
-        if args.matlab_folder == defaults["matlab_folder"] and 'matlab_folder' in config:
-            args.matlab_folder = config['matlab_folder']
-        if args.matlab_function == defaults["matlab_function"] and 'matlab_function' in config:
-            args.matlab_function = config['matlab_function']
-        if 'overwrite' in config:
-            args.overwrite = config.getboolean('overwrite')
-    
-    # Validate required arguments
-    if args.parent_directory is None:
-        parser.error('--parent-directory is required (or must be set in config file)')
-    if args.matlab_folder is None:
-        parser.error('--matlab-folder is required (or must be set in config file)')
-    
-    return args
+    # ------------------------------------------------------------------------
+    # Start with hard-coded defaults
+    # ------------------------------------------------------------------------
 
+    settings = DEFAULTS.copy()
+
+    # ------------------------------------------------------------------------
+    # Read configuration file
+    #
+    # Config values overwrite hard-coded defaults.
+    # ------------------------------------------------------------------------
+
+    if args.config:
+
+        config = load_config(args.config)
+
+        if "parent_directory" in config:
+            settings["parent_directory"] = config["parent_directory"]
+
+        if "search_pattern" in config:
+            settings["search_pattern"] = config["search_pattern"]
+
+        if "tilt_step" in config:
+            settings["tilt_step"] = config.getfloat("tilt_step")
+
+        if "semi_angle" in config:
+            settings["semi_angle"] = config.getfloat("semi_angle")
+
+        if "wavelength" in config:
+            settings["wavelength"] = config.getfloat("wavelength")
+
+        if "bf_disk_location" in config:
+            settings["bf_disk_location"] = config["bf_disk_location"]
+
+        if "matlab_folder" in config:
+            settings["matlab_folder"] = config["matlab_folder"]
+
+        if "matlab_function" in config:
+            settings["matlab_function"] = config["matlab_function"]
+
+        if "overwrite" in config:
+            settings["overwrite"] = config.getboolean("overwrite")
+
+    # ------------------------------------------------------------------------
+    # Finally, apply command-line arguments
+    #
+    # Explicit CLI values overwrite both config-file and default values.
+    # ------------------------------------------------------------------------
+
+    cli_values = {
+        "parent_directory": args.parent_directory,
+        "search_pattern": args.search_pattern,
+        "tilt_step": args.tilt_step,
+        "semi_angle": args.semi_angle,
+        "wavelength": args.wavelength,
+        "bf_disk_location": args.bf_disk_location,
+        "matlab_folder": args.matlab_folder,
+        "matlab_function": args.matlab_function,
+        "overwrite": args.overwrite,
+    }
+
+    for key, value in cli_values.items():
+
+        if value is not None:
+            settings[key] = value
+
+    # ------------------------------------------------------------------------
+    # Validate required parameters
+    # ------------------------------------------------------------------------
+
+    if settings["parent_directory"] is None:
+        parser.error(
+            "--parent-directory is required "
+            "(or must be set in the config file)"
+        )
+
+    if settings["matlab_folder"] is None:
+        parser.error(
+            "--matlab-folder is required "
+            "(or must be set in the config file)"
+        )
+
+    return settings
+
+
+# ============================================================================
+# Main
+# ============================================================================
 
 if __name__ == "__main__":
-    # Parse arguments
-    args = parse_arguments()
-    
+
+    settings = parse_arguments()
+
     print("Off I go")
-    print(f"Configuration:")
-    print(f"  Parent directory: {args.parent_directory}")
-    print(f"  Search pattern: {args.search_pattern}")
-    print(f"  Tilt step: {args.tilt_step}")
-    print(f"  Semi angle: {args.semi_angle}")
-    print(f"  Wavelength: {args.wavelength}")
-    print(f"  BF disk location: {args.bf_disk_location}")
-    print(f"  MATLAB folder: {args.matlab_folder}")
-    print(f"  MATLAB function: {args.matlab_function}")
-    print(f"  Overwrite: {args.overwrite}")
+    print()
+    print("Configuration:")
+    print(f"  Parent directory: {settings['parent_directory']}")
+    print(f"  Search pattern: {settings['search_pattern']}")
+    print(f"  Tilt step: {settings['tilt_step']}")
+    print(f"  Semi angle: {settings['semi_angle']}")
+    print(f"  Wavelength: {settings['wavelength']}")
+    print(f"  BF disk location: {settings['bf_disk_location']}")
+    print(f"  MATLAB folder: {settings['matlab_folder']}")
+    print(f"  MATLAB function: {settings['matlab_function']}")
+    print(f"  Overwrite: {settings['overwrite']}")
     print()
 
+    # ------------------------------------------------------------------------
+    # Check parent directory
+    # ------------------------------------------------------------------------
+
+    if not os.path.isdir(settings["parent_directory"]):
+        raise FileNotFoundError(
+            f"Parent directory does not exist: "
+            f"{settings['parent_directory']}"
+        )
+
+    # ------------------------------------------------------------------------
     # Iterate over directories in the parent directory
-    for folder in os.listdir(args.parent_directory):
-        work_dir = os.path.join(args.parent_directory, folder)
-        if os.path.isdir(work_dir):
-            print(f"Processing folder: {work_dir}")
+    # ------------------------------------------------------------------------
 
-            # Search for the tilt_000_file in the working directory
-            file_names = [f for f in os.listdir(work_dir) if args.search_pattern in f and os.path.isfile(os.path.join(work_dir, f))]
-            tilt_000_file = next((f for f in file_names if "tilt000.mrc" in f), None)
-            print('0 deg files:', tilt_000_file)
+    for folder in sorted(os.listdir(settings["parent_directory"])):
 
-            # If overwrite is enabled and the file isn't found, check in the Segments subfolder
-            if tilt_000_file is None and args.overwrite:
-                segments_work_dir = os.path.join(work_dir, "Segments")
-                if os.path.isdir(segments_work_dir):
-                    file_names = [f for f in os.listdir(segments_work_dir) if args.search_pattern in f and os.path.isfile(os.path.join(segments_work_dir, f))]
-                    tilt_000_file = next((f for f in file_names if "tilt000.mrc" in f), None)
-                    tilt_000_path = os.path.join(segments_work_dir, tilt_000_file) if tilt_000_file else None
-                else:
-                    tilt_000_path = None
-            else:
-                tilt_000_path = os.path.join(work_dir, tilt_000_file) if tilt_000_file else None
+        work_dir = os.path.join(
+            settings["parent_directory"],
+            folder,
+        )
 
-            # If the tilt_000_file is still not found, skip this folder
-            if tilt_000_path is None:
-                print(f"No file matching 'tilt000.mrc' found in {work_dir} or its 'Segments' subfolder. Skipping this folder.")
-                continue
-            
-            # Extract tilt parameters from file names
-            pos_tilt, neg_tilt = extract_tilt_parameters(file_names)
+        if not os.path.isdir(work_dir):
+            continue
 
-            print('Positive tilt:', pos_tilt)
-            print('Negative tilt:', neg_tilt)
-            print('0 deg file:', tilt_000_file)
-                    
+        print("=" * 80)
+        print(f"Processing folder: {work_dir}")
+
+        # --------------------------------------------------------------------
+        # Find tilt files in the working directory
+        # --------------------------------------------------------------------
+
+        file_names = [
+            f
+            for f in os.listdir(work_dir)
+            if (
+                settings["search_pattern"] in f
+                and os.path.isfile(os.path.join(work_dir, f))
+                and re.search(r"tilt-?\d+\.mrc$", f)
+            )
+        ]
+
+        data_dir = work_dir
+
+        # --------------------------------------------------------------------
+        # If no tilt images were found and overwrite is enabled,
+        # check the Segments subfolder.
+        # --------------------------------------------------------------------
+
+        if not file_names and settings["overwrite"]:
+
+            segments_work_dir = os.path.join(
+                work_dir,
+                "Segments",
+            )
+
+            if os.path.isdir(segments_work_dir):
+
+                file_names = [
+                    f
+                    for f in os.listdir(segments_work_dir)
+                    if (
+                        settings["search_pattern"] in f
+                        and os.path.isfile(
+                            os.path.join(segments_work_dir, f)
+                        )
+                        and re.search(r"tilt-?\d+\.mrc$", f)
+                    )
+                ]
+
+                if file_names:
+                    data_dir = segments_work_dir
+
+        # --------------------------------------------------------------------
+        # Skip folder if no tilt files were found
+        # --------------------------------------------------------------------
+
+        if not file_names:
+
+            print(
+                f"No tilt images found in {work_dir}"
+                f" or its 'Segments' subfolder. "
+                f"Skipping."
+            )
+            continue
+
+        # --------------------------------------------------------------------
+        # Determine tilt range and central tilt
+        # --------------------------------------------------------------------
+
+        (
+            pos_tilt,
+            neg_tilt,
+            center_tilt,
+            center_filename,
+        ) = extract_tilt_parameters(file_names)
+
+        if center_filename is None:
+
+            print(
+                f"Could not determine central tilt in {data_dir}. "
+                f"Skipping."
+            )
+            continue
+
+        center_tilt_path = os.path.join(
+            data_dir,
+            center_filename,
+        )
+
+        print(f"Data directory: {data_dir}")
+        print(f"Positive tilt: {pos_tilt}")
+        print(f"Negative tilt: {neg_tilt}")
+        print(f"Central tilt: {center_tilt}")
+        print(f"Central tilt file: {center_filename}")
+
+        # --------------------------------------------------------------------
+        # Run MATLAB
+        # --------------------------------------------------------------------
+
+        try:
+
             execute_matlab_script(
-                args.matlab_folder,
-                args.matlab_function,
-                tilt_000_path,
+                settings["matlab_folder"],
+                settings["matlab_function"],
+                center_tilt_path,
                 neg_tilt,
                 pos_tilt,
-                args.tilt_step,
-                args.semi_angle,
-                args.wavelength,
+                settings["tilt_step"],
+                settings["semi_angle"],
+                settings["wavelength"],
                 work_dir,
-                args.bf_disk_location
+                settings["bf_disk_location"],
             )
+
+        except subprocess.CalledProcessError as exc:
+
+            print(
+                f"MATLAB failed for {work_dir} "
+                f"with exit code {exc.returncode}."
+            )
+
