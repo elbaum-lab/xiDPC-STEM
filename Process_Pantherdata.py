@@ -180,7 +180,7 @@ def execute_matlab_script(
 
 def load_config(config_file):
     """
-    Load the [piDPC] section from a configuration file.
+    Load the [xiDPC] section from a configuration file.
     """
 
     config = configparser.ConfigParser(
@@ -194,12 +194,12 @@ def load_config(config_file):
             f"Could not read configuration file: {config_file}"
         )
 
-    if "piDPC" not in config:
+    if "xiDPC" not in config:
         raise ValueError(
-            f"Config file {config_file} must contain a [piDPC] section"
+            f"Config file {config_file} must contain a [xiDPC] section"
         )
 
-    return config["piDPC"]
+    return config["xiDPC"]
 
 
 # ============================================================================
@@ -220,7 +220,7 @@ def parse_arguments():
     """
 
     parser = argparse.ArgumentParser(
-        description="Process Panther data for piDPC analysis",
+        description="Process Panther data for xiDPC analysis",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
 
@@ -233,7 +233,7 @@ def parse_arguments():
         "-c",
         type=str,
         default=None,
-        help="Path to piDPC.conf configuration file",
+        help="Path to xiDPC.conf configuration file",
     )
 
     # ------------------------------------------------------------------------
