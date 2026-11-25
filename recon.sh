@@ -136,25 +136,18 @@ do
   y=${i%.*}
   echo $y
   echo '################################'
-  #orifile=$(grep -i InputFile newst.com | cut -f2 | xargs)
-  #alifile=$(grep -i OutputFile newst.com | cut -f2 | xargs)
-  #tomofile=$(grep -i OutputFile tilt.com | cut -d " " -f2 | xargs)
-  orifile=$(grep -i InputFile newst.com | awk '{print $2}')
-  alifile=$(grep -i OutputFile newst.com | awk '{print $2}')
-  tomofile=$(grep -i OutputFile tilt.com | awk '{print $2}')
-  echo $tomofile
   newst=newst"$y".com
   til=tilt"$y".com
-  
-  cp newst.com "$newst" 
+  cp newst.com "$newst"
   cp tilt.com "$til"
   convert_dos_to_unix "$newst"
   convert_dos_to_unix "$til"
+  orifile=$(grep -i InputFile "$newst" | awk '{print $2}')
+  alifile=$(grep -i OutputFile "$newst" | awk '{print $2}')
+  tomofile=$(grep -i OutputFile "$til" | awk '{print $2}')
   get_binbyfactor "$newst"
-  #new_ali="$y"_b"$binbyfactor"_ali.mrc
   new_rec=recon/"$y"_full_rec.mrc
   new_ali=ali_files/"$y"_ali.mrc
-  echo "New ali file: " $new_ali
   
   # Check for 'hamminglikefilter' and adjust the output filename if present
   if grep -q '^[^#]*HammingLikeFilter' "$til"; then
@@ -167,7 +160,7 @@ do
     out_rec=recon/"$y"_b"$binbyfactor"_BP_rotx_rec.mrc
     echo '## I will generate an unweigthed BP tomogram with Radial set to 0.5 0.5 ##'
   elif grep -q 'Radial 0.5 0.5' "$til"; then
-    out_rec=recon/"$y"_b"$binbyfactor"_BP_rotx_rec.mrc        
+    out_rec=recon/"$y"_b"$binbyfactor"_BP_rotx_rec.mrc
     echo '## I will generate an unweigthed BP tomogram with Radial set to 0.5 0.5 ##'
   elif grep -q '^[^#]*FakeSIRTiterations' "$til"; then
     out_rec=recon/"$y"_b"$binbyfactor"_sirtlike_rotx_rec.mrc
@@ -178,14 +171,11 @@ do
 
   echo "New rec file: " $new_rec
   get_mean_value "$i"
-  #echo $mean_value
   update_fill_value "$newst" "$mean_value"
   sed -i 's|'"$orifile"'|'"$i"'|g' "$newst"
   sed -i 's|'"$alifile"'|'"$new_ali"'|g' "$newst"
   sed -i 's|'"$alifile"'|'"$new_ali"'|g' "$til"
   sed -i 's|'"$tomofile"'|'"$new_rec"'|g' "$til"
-  #more $newst
-  #more $til
   echo '## Im generating the ali file##'
   submfg "$newst"
   echo '## Im generating the full_rec file##'
@@ -193,7 +183,7 @@ do
   echo '## Im rotating the rec file around the x-axis##'
   if [ "$trimming" = "yes" ]; then
     echo '## Trimming is enabled. Performing rotation and trimming ##'
-    clip rotx "$new_rec" "$new_rec"   
+    clip rotx "$new_rec" "$new_rec"
     newstack -sec "$trim" "$new_rec" "$out_rec"
     
   else
@@ -205,9 +195,7 @@ do
   rm "$new_rec"
   rm */*.mrc~
   echo "#####################"
-  echo "## Done with ${i} ###" 
+  echo "## Done with ${i} ###"
   echo "#####################"
 done
-#rm -rf ali_files
 ls recon/
-#3dmod *rotx_rec.mrc
