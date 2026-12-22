@@ -92,6 +92,6 @@ Make sure that AreTomo exports the IMOD files
         - 4.2.1 Set trimming to yes or no (line 28, default is no) and specify the z-slices for the final rotated reconstruction (line 29)
         - 4.2.2 If needed, change the filename flag (line 25)
 
-### Postprocessing using 3d-deconvolution
-as described in https://doi.org/10.1016/j.jsb.2023.107982
+### Postprocessing by 3dcon
+as described in [JSB](https://doi.org/10.1016/j.jsb.2023.107982) or [ActaCrystD](https://journals.iucr.org/paper?S205979832600999X)
 
