@@ -1,4 +1,5 @@
 # piDPC and pBF data collection and processing
+This workflow has been published in [PNASNexus](http://dx.doi.org/10.1093/pnasnexus/pgag390)
 ## Setup
 1. Install AutoScript TEM on the microscope computer and on the SerialEM computer
 2. Make sure that AutoScript TEM on the microscope computer is reachable from SerialEM:
