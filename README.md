@@ -13,7 +13,13 @@
 
 
 ## Collection of the individual segments of the panther detector using SerialEM
-1. Copy the text of the '20251202\_PreAquAtItems.txt', '20251202\_CenterBeam.txt' and '20250609\_Collect_STEM_Segments.txt' to your SerialEM scripts
+1. Depending on your microscope setting, chose different SerialEM scripts: 
+   - 1.1 Microscope equipped with a HAADF: 
+      - Copy the text of the '20251202\_PreAquAtItems_Krios.txt', '20251202\_CenterBeam_Krios.txt' and '20250609\_Collect_STEM_Segments_Krios.txt' to your SerialEM scripts
+      - (These scripts assume, that the HAADF shadows much of the DF-Outer, and renders it practibly unusable for bright field signal detection. Therefore, they center the beam on the DF-Inner) 
+   - 1.2 Microscope without a HAADF: 
+      - Copy the text of the '20251202\_PreAquAtItems.txt', '20251202\_CenterBeam.txt' and '20250609\_Collect_STEM_Segments.txt' to your SerialEM scripts
+      - (These scripts assume the DF-Outer is fully accesible. Therefore, they center the beam on the DF-Outer)
 2. The 'PreAquAtItems' script sets the defocus (usually around -0.5 µm), and executes the CenterBeam script to automatically center the diffraction disk on the four segments
 3. In the 'Collect_STEM_Segments' set the number of pixels and the dwell time (µs)
 4. In the 'AquireAtItems' setup, specify the 'PreAquAtItems' script to run before each item
@@ -23,47 +29,46 @@
 
 
 
-## Data processing 
-### Setup Matlab
-Requires MatTomo in search path (PEET project: https://bio3d.colorado.edu/imod/matlab.html).
-Requires 'Image Processing Toolbox' from the MatLab addons installed. 
+## Data processing
 
-Place the 'panther\_xDPC.m' script into the Matlab startup folder.
+xiDPC-STEM combines the four segments of each Panther detector ring at each tilt angle to generate MRC tilt-series stacks. Both implementations estimate relative shifts between segments to correct for parallax.
 
-There are two ways of running: a python/matlab way and a pure matlab way:
-### The python/matlab way of pBF and piDPC calculation
+### Choose a workflow
 
-1. Make the following changes in the xDPC.conf file: 
-    - 1.1 Specify the Parent directory, i.e. the data folder that contains the subfolders with the data
-    - 1.2 Specify the Matlab folder
-    - 1.3 Specify the 'search_pattern' (something which makes the script recognizing the file name)
-    - 1.4 Specify the 'tilt_step'
-    - 1.5 Specify the 'semi_angle'
-    - 1.6 Specify the 'wavelength'
-    - 1.7 Specify the how far the BF disk extends on the detector, e.g. 'DF_Outer'
-2. execute the Process\_Pantherdata script using these options: 
-#### Using config file only
-python Process\_Pantherdata.py --config xDPC.conf
-#### Using command-line arguments only
-python Process\_Pantherdata.py -d /path/to/data -m /path/to/matlab
-#### Mix config file with command-line overrides
-python Process\_Pantherdata.py --config xDPC.conf --tilt-step 3.0 --semi-angle 1.5
+| Implementation | Processing workflow |
+| --- | --- |
+| [Python](PYTHON/Python_ReadMe.md) | Process a tilt series without MATLAB. Select detector rings and output contrasts, adjust processing parameters and process multiple tilts in parallel. |
+| [MATLAB](MATLAB/MATLAB_ReadMe.md) | Use the original MATLAB implementation for a single tilt series or process multiple series with the Python launcher or MATLAB batch script. |
 
-### The pure matlab way of pBF and piDPC calculation
+Each guide includes installation instructions, examples and a full list of options.
 
-Place the 'run\_xDPC\_batchscript.m' into the Matlab startup folder.
-Make sure the 'matlab\_function' and 'search\_pattern' variables fit your settings.
+### Input data
 
-1. Execute the 'run\_xDPC\_batchscript.m' from matlab and specify: 
-    - 1.1 Parent directory, i.e. the data folder that contains the subfolders with the data
-    - 1.4 'tilt_step'
-    - 1.5 'semi_angle'
-    - 1.6 'wavelength'
-    - 1.7 how far the BF disk extends on the detector, e.g. 'DF_Outer'
-This runs the 'panther_xDPC.m' script with these settings.
+By default, both implementations expect four segment images per ring, numbered 1–4. A complete acquisition with all three rings contains **12 MRC files per tilt angle**.
+
+| Detector ring | Example filename for segment 1 at 0° |
+| --- | --- |
+| `BF_Inner` | `file_name_BF-S_Inner1_tilt000.mrc` |
+| `DF_Inner` | `file_name_DF-S_Inner1_tilt000.mrc` |
+| `DF_Outer` | `file_name_DF-S_Outer1_tilt000.mrc` |
+
+### Output contrasts
+
+Each implementation can generate up to six MRC stacks per ring. The bright-field disk setting determines which rings undergo parallax correction and DPC processing.
+
+| Contrast | Description |
+| --- | --- |
+| `sBF` | Simple Bright-field: Mean of the four original segment images |
+| `pBF` | Parallax corrected Bright-field: Mean of the four parallax-corrected segment images |
+| `iDPC` | Integrated differential phase (iDPC) contrast before parallax correction |
+| `iDPC1` | Parallax corrected iDPC: Integrated differential phase contrast after parallax correction |
+| `iDPC2` | Difference between the uncorrected and corrected integrations before output filtering |
+| `piDPC1` | Parallax-filtered iDPC (πDPC): derived by applying additional segment shifts |
 
 
-### Align the resulting tilt series of a contrast mode (either pBF or piDPC) using IMOD or AreTomo
+
+
+## Align the resulting tilt series of a contrast mode (either pBF or piDPC) using IMOD or AreTomo
 (Please note, the 'Dummy Record Tilt series' can be used to extract the .rawtlt)
 Make sure that AreTomo exports the IMOD files
 

@@ -12,7 +12,7 @@ import configparser
 DEFAULTS = {
     "parent_directory": None,
     "search_pattern": "BF-S_Inner1",
-    "tilt_step": 2.0,
+    "tilt_step": "auto",
     "semi_angle": 1.2,
     "wavelength": 0.0025,
     "bf_disk_location": "DF_Outer",
@@ -26,100 +26,54 @@ DEFAULTS = {
 # Tilt parameter extraction
 # ============================================================================
 
-def extract_tilt_parameters(file_names):
-    """
-    Extract tilt angles from file names and determine the angular range
-    and the central tilt image.
+def parse_step(value):
+    """Normalize the winning CLI/config value after applying precedence."""
+    if value.strip().lower() in ("", "auto"):
+        return None
+    try:
+        number = float(value)
+    except ValueError:
+        number = 0
+    if not number.is_integer() or number <= 0:
+        raise ValueError("tilt step must be auto or a positive whole number of degrees")
+    return int(number)
 
-    Accepted filename examples:
 
-        tilt000.mrc
-        tilt005.mrc
-        tilt010.mrc
-        tilt20.mrc
-        tilt-05.mrc
-        tilt-10.mrc
-        tilt-20.mrc
-
-    The number of digits is not important.
-
-    The central tilt is defined as the available image closest to the
-    midpoint between the minimum and maximum tilt angles.
-
-    For example:
-
-        -10 ... +10  -> midpoint = 0   -> use 0
-          0 ... +20  -> midpoint = 10  -> use +10
-        -20 ... 0    -> midpoint = -10 -> use -10
-
-    Returns
-    -------
-    max_pos_tilt : int or None
-        Maximum positive tilt angle.
-
-    min_neg_tilt : int or None
-        Minimum (most negative) tilt angle.
-
-    center_tilt : int or None
-        Tilt angle of the selected central image.
-
-    center_filename : str or None
-        Filename of the selected central image.
-    """
-
-    tilt_files = []
-
+def extract_tilt_parameters(file_names, override=None):
+    """Resolve one series from matching seed files, before launching MATLAB."""
+    files = {}
     for name in file_names:
+        match = re.search(r"tilt(-?\d+)\.mrc$", name)
+        if match:
+            angle = int(match.group(1))
+            if angle in files:
+                raise ValueError(f"multiple files for {angle} degrees; narrow --search-pattern")
+            files[angle] = name
 
-        # Match "tilt" followed by an optional minus sign and one or more
-        # digits, followed by ".mrc".
-        match = re.search(r"tilt(-?\d+)\.mrc", name)
+    angles = sorted(files)
+    if len(angles) < 2:
+        raise ValueError("need at least two distinct tilt angles")
+    # panther_xDPC.m substitutes this literal suffix for every input and output.
+    if 0 not in files or not files[0].endswith("1_tilt000.mrc"):
+        raise ValueError("MATLAB requires a segment 1 seed ending in 1_tilt000.mrc")
 
-        if not match:
-            continue
+    first, last = angles[0], angles[-1]
+    if override is None:
+        gaps = {b - a for a, b in zip(angles, angles[1:])}
+        if len(gaps) != 1:
+            raise ValueError(f"irregular tilt spacing {sorted(gaps)}; check missing images "
+                             "or select a regular subset with --tilt-step")
+        step = gaps.pop()
+    else:
+        step = override
+        if (last - first) % step:
+            raise ValueError(f"step {step} cannot reach {last} from {first}")
+        for angle in range(first, last + 1, step):
+            if angle not in files:
+                raise ValueError(f"missing tilt {angle} for step {step}")
 
-        tilt = int(match.group(1))
-        tilt_files.append((tilt, name))
+    return first, last, step, files[0]
 
-    if not tilt_files:
-        return None, None, None, None
-
-    # Sort by tilt angle
-    tilt_files.sort(key=lambda x: x[0])
-
-    # Minimum and maximum available tilts
-    min_tilt = tilt_files[0][0]
-    max_tilt = tilt_files[-1][0]
-
-    # Positive and negative limits
-    max_pos_tilt = max_tilt if max_tilt > 0 else None
-    min_neg_tilt = min_tilt if min_tilt < 0 else None
-
-    # Midpoint of the available angular range
-    center_angle = (min_tilt + max_tilt) / 2
-
-    # Select the available tilt closest to the midpoint.
-    #
-    # If there is an exact tie, prefer the tilt closer to zero.
-    center_tilt, center_filename = min(
-        tilt_files,
-        key=lambda x: (
-            abs(x[0] - center_angle),
-            abs(x[0]),
-        ),
-    )
-
-    return (
-        max_pos_tilt,
-        min_neg_tilt,
-        center_tilt,
-        center_filename,
-    )
-
-
-# ============================================================================
-# MATLAB execution
-# ============================================================================
 
 def execute_matlab_script(
     matlab_folder,
@@ -262,9 +216,9 @@ def parse_arguments():
     parser.add_argument(
         "--tilt-step",
         "-t",
-        type=float,
-        default=None,
-        help="Tilt step in degrees",
+        metavar="DEG|auto",
+        default=argparse.SUPPRESS,
+        help="Positive whole-degree step or auto (default: auto per series)",
     )
 
     parser.add_argument(
@@ -344,7 +298,7 @@ def parse_arguments():
             settings["search_pattern"] = config["search_pattern"]
 
         if "tilt_step" in config:
-            settings["tilt_step"] = config.getfloat("tilt_step")
+            settings["tilt_step"] = config["tilt_step"]
 
         if "semi_angle" in config:
             settings["semi_angle"] = config.getfloat("semi_angle")
@@ -373,7 +327,7 @@ def parse_arguments():
     cli_values = {
         "parent_directory": args.parent_directory,
         "search_pattern": args.search_pattern,
-        "tilt_step": args.tilt_step,
+        "tilt_step": getattr(args, "tilt_step", None),
         "semi_angle": args.semi_angle,
         "wavelength": args.wavelength,
         "bf_disk_location": args.bf_disk_location,
@@ -403,6 +357,10 @@ def parse_arguments():
             "(or must be set in the config file)"
         )
 
+    try:
+        settings["tilt_step"] = parse_step(settings["tilt_step"])
+    except ValueError as exc:
+        parser.error(str(exc))
     return settings
 
 
@@ -419,7 +377,7 @@ if __name__ == "__main__":
     print("Configuration:")
     print(f"  Parent directory: {settings['parent_directory']}")
     print(f"  Search pattern: {settings['search_pattern']}")
-    print(f"  Tilt step: {settings['tilt_step']}")
+    print(f"  Tilt step: {settings['tilt_step'] or 'auto'}")
     print(f"  Semi angle: {settings['semi_angle']}")
     print(f"  Wavelength: {settings['wavelength']}")
     print(f"  BF disk location: {settings['bf_disk_location']}")
@@ -514,34 +472,26 @@ if __name__ == "__main__":
             continue
 
         # --------------------------------------------------------------------
-        # Determine tilt range and central tilt
-        # --------------------------------------------------------------------
-
-        (
-            pos_tilt,
-            neg_tilt,
-            center_tilt,
-            center_filename,
-        ) = extract_tilt_parameters(file_names)
-
-        if center_filename is None:
-
-            print(
-                f"Could not determine central tilt in {data_dir}. "
-                f"Skipping."
+        # Keep the detected value local to this series.
+        try:
+            neg_tilt, pos_tilt, tilt_step, center_filename = extract_tilt_parameters(
+                file_names, settings["tilt_step"]
             )
+        except ValueError as exc:
+            print(f"Skipping {data_dir}: {exc}")
             continue
 
+        source = "detected" if settings["tilt_step"] is None else "override"
+        print(f"Tilt step: {tilt_step} degrees ({source})")
         center_tilt_path = os.path.join(
             data_dir,
             center_filename,
         )
 
         print(f"Data directory: {data_dir}")
-        print(f"Positive tilt: {pos_tilt}")
-        print(f"Negative tilt: {neg_tilt}")
-        print(f"Central tilt: {center_tilt}")
-        print(f"Central tilt file: {center_filename}")
+        print(f"Last tilt: {pos_tilt}")
+        print(f"First tilt: {neg_tilt}")
+        print(f"Zero-tilt seed: {center_filename}")
 
         # --------------------------------------------------------------------
         # Run MATLAB
@@ -555,7 +505,7 @@ if __name__ == "__main__":
                 center_tilt_path,
                 neg_tilt,
                 pos_tilt,
-                settings["tilt_step"],
+                tilt_step,
                 settings["semi_angle"],
                 settings["wavelength"],
                 work_dir,
